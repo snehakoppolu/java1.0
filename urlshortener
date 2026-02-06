@@ -1,0 +1,112 @@
+package com.example.urlshortener;
+
+import org.springframework.boot.SpringApplication;
+import org.springframework.boot.autoconfigure.SpringBootApplication;
+import org.springframework.web.bind.annotation.*;
+
+import javax.servlet.http.HttpServletResponse;
+import java.io.IOException;
+import java.net.URI;
+import java.util.*;
+import java.util.concurrent.ConcurrentHashMap;
+import java.util.concurrent.atomic.AtomicLong;
+import java.util.stream.Collectors;
+
+@SpringBootApplication
+@RestController
+public class UrlShortenerApplication {
+
+    public static void main(String[] args) {
+        SpringApplication.run(UrlShortenerApplication.class, args);
+    }
+
+    // ---------- In-Memory Storage ----------
+    private Map<String, String> originalToShort = new ConcurrentHashMap<>();
+    private Map<String, String> shortToOriginal = new ConcurrentHashMap<>();
+    private Map<String, Long> domainCount = new ConcurrentHashMap<>();
+    private AtomicLong counter = new AtomicLong(1);
+
+    private static final String BASE_URL = "http://localhost:8080/sneha/";
+
+    private static final String BASE62 =
+            "0123456789ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz";
+
+    private String encode(long num) {
+        StringBuilder sb = new StringBuilder();
+        while (num > 0) {
+            sb.append(BASE62.charAt((int) (num % 62)));
+            num /= 62;
+        }
+        return sb.reverse().toString();
+    }
+
+
+    private String extractDomain(String url) {
+        try {
+            URI uri = new URI(url);
+            String host = uri.getHost();
+            if (host != null && host.startsWith("www.")) {
+                host = host.substring(4);
+            }
+            return host;
+        } catch (Exception e) {
+            throw new RuntimeException("Invalid URL");
+        }
+    }
+
+
+    @PostMapping("/api/shorten")
+    public Map<String, String> shorten(@RequestBody Map<String, String> request) {
+
+        String originalUrl = request.get("originalUrl");
+
+
+        if (originalToShort.containsKey(originalUrl)) {
+            return Map.of("shortUrl", originalToShort.get(originalUrl));
+        }
+
+
+        String shortCode = encode(counter.getAndIncrement());
+        String shortUrl = BASE_URL + shortCode;
+
+
+        originalToShort.put(originalUrl, shortUrl);
+        shortToOriginal.put(shortCode, originalUrl);
+
+
+        String domain = extractDomain(originalUrl);
+        domainCount.put(domain, domainCount.getOrDefault(domain, 0L) + 1);
+
+        return Map.of("shortUrl", shortUrl);
+    }
+
+
+    @GetMapping("/r/{shortCode}")
+    public void redirect(@PathVariable String shortCode,
+                         HttpServletResponse response) throws IOException {
+
+        String originalUrl = shortToOriginal.get(shortCode);
+
+        if (originalUrl == null) {
+            response.sendError(404, "Short URL not found");
+            return;
+        }
+
+        response.sendRedirect(originalUrl);
+    }
+
+
+    @GetMapping("/api/metrics/top-domains")
+    public List<Map<String, Object>> getTopDomains() {
+
+        return domainCount.entrySet()
+                .stream()
+                .sorted((a, b) -> Long.compare(b.getValue(), a.getValue()))
+                .limit(3)
+                .map(e -> Map.of(
+                        "domain", e.getKey(),
+                        "count", e.getValue()
+                ))
+                .collect(Collectors.toList());
+    }
+}
